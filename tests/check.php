@@ -2,7 +2,7 @@
 // CLI only. No real network or WordPress database access.
 if (PHP_SAPI!=='cli' && PHP_SAPI!=='wasm' && !defined('GUARD_TEST')) exit;
 define('ABSPATH',__DIR__);
-define('COWBOY_MCP_VERSION','1.7.12');
+define('COWBOY_MCP_VERSION',getenv('COWBOY_VERSION') ?: '1.7.12');
 define('COWBOY_MCP_PATH',realpath(getenv('COWBOY_SRC') ?: 'src/cowboy-mcp').'/');
 class Cowboy_MCP_Tools {static function tool(...$args){return $args;}}
 class Cowboy_MCP_Security {
