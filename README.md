@@ -23,6 +23,8 @@ Independent project. No Cowboy files are changed. No external account, telemetry
 
 ## Testing
 
+Version 1.0.1 hardens rule updates against concurrent edits and checks headers again after WordPress request filters. GET and HEAD must have no body. Direct Cowboy requests enforce certificate validation with WordPress's bundled CA certificates. Update via the release ZIP to retain existing rules.
+
 [Cowboy MCP compatibility](https://github.com/bidrachav/cowboy-https-guard/actions/workflows/compatibility.yml) checks WordPress.org every six hours and on pushes to main. Run workflow manually to force a fresh test. The matrix includes the pinned version and newer stable versions listed through the latest release. Scheduled runs reuse successful results by version and commit until cache eviction. Failures are retried at the next check.
 
 Actions installs both plugins in a disposable WordPress site, verifies option protection and direct and nested tool denials, and runs the simulated transport suite. For unapproved versions only the temporary Guard copy gets a changed pin. Passing tests do not authorize a new version, update your site or publish a release. Check the Actions tab for failures and candidate results. GitHub can pause public repository schedules after 60 days of inactivity.

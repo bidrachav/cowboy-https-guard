@@ -2,6 +2,23 @@
 // CLI only. No real network or WordPress database access.
 if (PHP_SAPI!=='cli' && PHP_SAPI!=='wasm' && !defined('GUARD_TEST')) exit;
 define('ABSPATH',__DIR__);
+define('WPINC','/wp-includes');
+$wpdb = new class {
+    public $options='wp_options';
+    function prepare(...$args){return $args;}
+    function query($q){
+        global $db;
+        if (str_starts_with($q[0],'INSERT')) {
+            if (isset($db[$q[1]])) return 0;
+            $db[$q[1]]=unserialize($q[2]);
+        } else {
+            if (serialize($db[$q[2]]??null)!==$q[3]) return 0;
+            $db[$q[2]]=unserialize($q[1]);
+        }
+        return 1;
+    }
+};
+function wp_cache_delete(...$args){}
 define('COWBOY_MCP_VERSION',getenv('COWBOY_VERSION') ?: '1.7.12');
 define('COWBOY_MCP_PATH',realpath(getenv('COWBOY_SRC') ?: 'src/cowboy-mcp').'/');
 class Cowboy_MCP_Tools {static function tool(...$args){return $args;}}
@@ -24,12 +41,23 @@ function wp_remote_retrieve_header($r,$key){return $r[$key]??'';}
 function wp_remote_retrieve_headers($r){return [];}
 function wp_remote_retrieve_body($r){return 'ok';}
 function wp_safe_remote_request($url,$args){
-    global $hooks,$sent,$status;
     $args['reject_unsafe_urls']=true;
+    return (new WP_Http)->request($url,$args);
+}
+class WP_Http {
+  function get($url){return $this->request($url,[]);}
+  function request($url,$args){
+    global $hooks,$sent,$status,$mutation,$tls,$nested;
+    if ($url==='https://api.example.com/orders') {
+        $args=array_replace($args,$mutation??[]);
+        if ($nested===true) $nested=$this->get('https://other.example/');
+    }
     $pre=$hooks['pre_http_request'](false,$args,$url);
     if($pre!==false)return $pre;
+    $tls[$url]=$hooks['https_ssl_verify'](false);
     $sent++;
     return $hooks['http_response'](['code'=>$status,'location'=>'https://other.example/path'],$args,$url);
+  }
 }
 function current_user_can($s){return true;}
 function check_admin_referer($s){}
@@ -68,7 +96,26 @@ check(is_wp_error($handler(['url'=>'https://other.example/']))&&$sent===1,'trans
 $status=302;
 check(is_wp_error($handler($args))&&$sent===2,'redirect blocked before follow');
 check(wp_safe_remote_request('https://other.example/',[])['code']===302,'other plugin redirect unaffected');
+check($tls[$url]===ABSPATH.WPINC.'/certificates/ca-bundle.crt','TLS verification restored');
+$nested=true;
+$handler($args);
+check(is_array($nested)&&$nested['code']===302&&$tls['https://other.example/']===false,'nested WP_Http isolation');
+foreach (['Host'=>'other.example','Accept'=>"a\nb"] as $k=>$v) {
+    $mutation=['headers'=>[$k=>$v]];
+    check($handler($args)->code==='guard_denied','processed header '.$k);
+}
+$mutation=[];
+foreach (['GET','HEAD'] as $method) {
+    submit(['guard_op'=>'add','method'=>$method,'endpoint'=>$url]);
+    $read=['method'=>$method,'url'=>$url];
+    check($ok($read)&&!$ok($read+['body'=>['x'=>'1']]),$method.' body rejected');
+    $mutation=['body'=>['x'=>'1']];
+    check($handler($read)->code==='guard_denied',$method.' processed body rejected');
+    $mutation=[];
+}
+$old=get_option(CowboyHttpsGuard\RULES);
 submit(['guard_op'=>'remove','rule'=>'POST '.$url]);
+check(!CowboyHttpsGuard\save_rules($old,array_merge($old,['POST https://other.example/'])),'stale edit rejected');
 check(!$ok($args),'remove');
 submit(['guard_op'=>'clear']);
 check(!get_option(CowboyHttpsGuard\LOG),'clear history');

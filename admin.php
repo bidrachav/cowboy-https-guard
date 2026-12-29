@@ -10,9 +10,29 @@ add_action('admin_notices', static function(){
         echo '<div class="notice notice-error"><p><strong>Cowboy HTTPS Guard</strong> requires Cowboy MCP 1.7.12 with Power Mode off. Disable wp_http_request in your connection until compatibility is verified.</p></div>';
     }
 });
+// Match the exact serialized snapshot so a stale writer cannot undo a revocation.
+function save_rules(array $before, array $after): bool {
+    global $wpdb;
+    if ($before === $after) return true;
+    $changed = $wpdb->query($wpdb->prepare(
+        "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND BINARY option_value = %s",
+        serialize($after), RULES, serialize($before)
+    ));
+    if ($changed === 0 && !$before) {
+        $changed = $wpdb->query($wpdb->prepare(
+            "INSERT IGNORE INTO {$wpdb->options} (option_name,option_value,autoload) VALUES (%s,%s,'no')",
+            RULES, serialize($after)
+        ));
+    }
+    wp_cache_delete(RULES,'options');
+    wp_cache_delete('notoptions','options');
+    wp_cache_delete('alloptions','options');
+    return $changed === 1;
+}
 function page() {
     if (!current_user_can('manage_options')) wp_die('Administrator permission required.');
     $rules = (array)get_option(RULES,[]);
+    $before = $rules;
     $message = '';
     $error = false;
     if ($_SERVER['REQUEST_METHOD']==='POST') {
@@ -37,10 +57,9 @@ function page() {
             $message='Enter an exact HTTPS URL with a lowercase hostname and a path. See the format below.';
         }
         if (!$error && $op!=='clear') {
-            update_option(RULES,$rules,false);
-            if ($rules!==(array)get_option(RULES,[])) {
+            if (!save_rules($before,$rules)) {
                 $error=true;
-                $message='Could not save. Check database access.';
+                $message='Could not save. Another administrator may have changed the rules. Check the current list and retry.';
                 $rules=(array)get_option(RULES,[]);
             }
         }
