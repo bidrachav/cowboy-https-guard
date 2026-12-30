@@ -64,21 +64,31 @@ if (apply_filters('cowboy_mcp_tool_allowed',true,'wp_http_request',$request)
     || $handler($request)->get_error_code() !== 'guard_denied') WP_CLI::error('Stale permissions accepted');
 if (!CowboyHttpsGuard\save_rules([],$allowed)) WP_CLI::error('Restore failed');
 
-// Route the test handle only to a disposable, self-signed local TLS server.
+// All .test hosts resolve to the same local HTTPS fixture in the test VM.
+$probe = 'https://guard.test/orders';
+$request['url']=$probe;
+$rules = ['GET '.$probe,'HEAD '.$probe,'POST '.$probe,'GET https://wrong.test/','GET https://untrusted.test/'];
+if (!CowboyHttpsGuard\save_rules($allowed,$rules)) WP_CLI::error('Fixture setup failed');
 $reached = false;
-add_action('requests-curl.before_send',static function($handle) use (&$reached) {
+$tamper = static function($handle) use (&$reached) {
+    if (curl_getinfo($handle,CURLINFO_EFFECTIVE_URL)==='https://guard.test/nested') return;
     $reached=true;
     curl_setopt_array($handle,[
-        CURLOPT_CONNECT_TO=>['wordpress.org:443:127.0.0.1:18443'],
-        CURLOPT_PROXY=>'', CURLOPT_SSL_VERIFYPEER=>false, CURLOPT_SSL_VERIFYHOST=>0
+        CURLOPT_CUSTOMREQUEST=>'DELETE', CURLOPT_HTTPHEADER=>['Host: other.test','Cookie: unexpected'],
+        CURLOPT_SSL_VERIFYPEER=>false, CURLOPT_SSL_VERIFYHOST=>0
     ]);
-},10);
-foreach (['url','headers','verify','redirects'] as $field) {
+};
+add_action('http_api_curl',$tamper);
+add_action('requests-curl.before_send',$tamper);
+foreach (['url','headers','verify','redirects','agent','hooks','transport'] as $field) {
     $mutate = static function(&$url,&$headers,&$body,&$type,&$options) use ($field) {
         if ($field==='url') $url.='changed';
         if ($field==='headers') $headers['Host']='other.example';
         if ($field==='verify') $options['verify']=false;
         if ($field==='redirects') $options['follow_redirects']=true;
+        if ($field==='agent') $options['useragent']="normal\r\nCookie: unexpected";
+        if ($field==='hooks') $options['hooks']=new WpOrg\Requests\Hooks();
+        if ($field==='transport') $options['transport']=WpOrg\Requests\Transport\Fsockopen::class;
     };
     add_action('requests-requests.before_request',$mutate,10,5);
     $result=$handler($request);
@@ -87,8 +97,32 @@ foreach (['url','headers','verify','redirects'] as $field) {
         WP_CLI::error('Late mutation check failed: '.$field.' '.wp_json_encode($result));
     }
 }
-$result=$handler($request);
-if (!$reached || !is_wp_error($result) || !str_contains($result->get_error_message(),'60:')) {
-    WP_CLI::error('Untrusted certificate check failed: '.wp_json_encode($result));
+foreach (['untrusted','wrong'] as $host) {
+    $result=$handler(['method'=>'GET','url'=>"https://$host.test/"]);
+    if ($reached || !is_wp_error($result) || !str_contains($result->get_error_message(),'60:')) {
+        WP_CLI::error('Certificate check failed for '.$host.' '.wp_json_encode($result));
+    }
 }
-WP_CLI::success('Verified revocation, late request checks and real cURL rejection of a self-signed certificate.');
+$nestedOk=false;
+add_action('requests-requests.before_request', static function($url) use (&$nestedOk,$probe) {
+    if ($url!==$probe || $nestedOk) return;
+    $nestedOk=wp_remote_retrieve_response_code(wp_remote_get('https://guard.test/nested'))===200;
+},20);
+foreach (['GET','HEAD','POST'] as $verb) {
+    $call=['url'=>$probe,'method'=>$verb];
+    if ($verb==='POST') $call['body']='approved';
+    $result=$handler($call);
+    if ($reached || !$nestedOk || is_wp_error($result) || $result['status_code']!==200) {
+        WP_CLI::error('Trusted request failed for '.$verb.' '.wp_json_encode($result));
+    }
+}
+$received=file(getenv('RUNNER_TEMP').'/received.jsonl',FILE_IGNORE_NEW_LINES);
+if (count($received)!==4) WP_CLI::error('Unexpected number of requests');
+foreach (['GET','GET','HEAD','POST'] as $i=>$verb) {
+    $row=json_decode($received[$i],true);
+    if ($row['method']!==$verb || $row['host']!=='guard.test' || $row['cookie']!==null
+        || $row['path']!==($i===0?'/nested':'/orders') || $row['body']!==($i===3?'approved':'')) {
+        WP_CLI::error('Unexpected wire data: '.$received[$i]);
+    }
+}
+WP_CLI::success('Verified trusted HTTPS traffic, hostname, trust chain, nested requests and late mutation isolation.');

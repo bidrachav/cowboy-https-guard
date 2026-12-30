@@ -60,6 +60,8 @@ function approved($method,$url): bool {
 }
 
 function request_issue($method, $args): string {
+    $agent = $args['user-agent'] ?? '';
+    if (!is_string($agent) || preg_match('/[\x00-\x1f\x7f]/', $agent)) return 'Blocked user agent';
     if (!empty($args['cookies'])) return 'Blocked cookies';
     $body = $args['body'] ?? null;
     if (in_array($method, ['GET','HEAD'], true) && !in_array($body, [null,'',[]], true)) {
@@ -129,10 +131,17 @@ add_filter('https_ssl_verify', __NAMESPACE__.'\verify_tls', PHP_INT_MAX);
 
 // Requests passes these values by reference to WordPress actions. Reject
 // changes even between two approved endpoints to avoid forwarding credentials.
-function final_request($url,$headers,$body,$method,$options) {
+function final_request($url,$headers,$body,$method,&$options) {
     if (!direct_call($original)) return;
+    if (!function_exists('curl_init') || !function_exists('curl_setopt_array')
+        || !\WpOrg\Requests\Transport\Curl::test(['ssl'=>true])) {
+        throw new \WpOrg\Requests\Exception('Cowboy HTTPS Guard requires PHP cURL with TLS.', 'guard_transport');
+    }
     if ($url !== ($original[0]??null) || $method !== ($original[1]['method']??null)
         || !approved($method,$url) || request_issue($method,compact('headers','body')) !== ''
+        || !is_string($options['useragent']??null) || preg_match('/[\x00-\x1f\x7f]/',$options['useragent'])
+        || !is_object($options['hooks']??null) || get_class($options['hooks']) !== 'WP_HTTP_Requests_Hooks'
+        || !empty($options['proxy']) || !empty($options['filename'])
         || ($options['type']??null) !== $method
         || ($options['follow_redirects']??null) !== false
         || ($options['verify']??null) !== verify_tls(false)
@@ -141,13 +150,19 @@ function final_request($url,$headers,$body,$method,$options) {
         || (!in_array($method,['GET','HEAD'],true) && ($options['data_format']??null)!=='body')) {
         throw new \WpOrg\Requests\Exception('Cowboy HTTPS Guard refused a modified request.', 'guard_modified');
     }
+    // Select a fresh cURL transport with private hooks. No site-wide callback
+    // receives its handle. Other WordPress requests retain their own hooks.
+    $private = new \WpOrg\Requests\Hooks();
+    $private->register('curl.before_send', static function($handle) use ($method,$url) {
+        final_curl($handle,$method,$url);
+    });
+    $options['hooks'] = $private;
+    $options['transport'] = new \WpOrg\Requests\Transport\Curl();
 }
 add_action('requests-requests.before_request', __NAMESPACE__.'\final_request', PHP_INT_MAX, 5);
 
-function final_curl($handle) {
-    if (!direct_call($original)) return;
-    $url = $original[0]??null;
-    if (!approved($original[1]['method']??null,$url)
+function final_curl($handle,$method,$url) {
+    if (!approved($method,$url)
         || curl_getinfo($handle,CURLINFO_EFFECTIVE_URL) !== $url
         || !curl_setopt_array($handle, [
             CURLOPT_SSL_VERIFYPEER=>true, CURLOPT_SSL_VERIFYHOST=>2,
@@ -156,7 +171,6 @@ function final_curl($handle) {
         throw new \WpOrg\Requests\Exception('Cowboy HTTPS Guard refused the cURL transport.', 'guard_curl');
     }
 }
-add_action('requests-curl.before_send', __NAMESPACE__.'\final_curl', PHP_INT_MAX);
 
 // Cowboy follows Location manually even when WordPress has redirection set to 0.
 function response($response, $args, $url) {
