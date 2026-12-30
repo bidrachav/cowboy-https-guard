@@ -66,7 +66,19 @@ jobs:
             sed -i "s/^const COMPATIBLE = '.*';/const COMPATIBLE = '$COWBOY_VERSION';/" "$guard/cowboy-https-guard.php"
           fi
           wp plugin activate cowboy-https-guard
+          # Local-only route on the disposable VM. Cowboy refuses loopback names.
+          sudo ip addr add 93.184.216.34/32 dev lo
+          echo '93.184.216.34 guard.test wrong.test untrusted.test' | sudo tee -a /etc/hosts
+          for host in guard untrusted; do
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$host.test" -addext "subjectAltName=DNS:$host.test" -keyout "$RUNNER_TEMP/$host.key" -out "$RUNNER_TEMP/$host.crt" 2>/dev/null
+          done
+          cat "$RUNNER_TEMP/guard.crt" >> "$site/wp-includes/certificates/ca-bundle.crt"
+          sudo python3 tests/tls_server.py "$RUNNER_TEMP" &
+          tls_pid=$!
+          trap 'sudo kill "$tls_pid" || true' EXIT
+          sleep 1
           wp eval-file "$PWD/tests/wordpress.php"
+          php -d disable_functions=curl_init "$RUNNER_TEMP/wp.phar" --path="$site" eval-file "$PWD/tests/no-curl.php"
           mkdir "$guard/tests"
           cp tests/check.php "$guard/tests/"
           php "$guard/tests/check.php" | tee "$RUNNER_TEMP/result"

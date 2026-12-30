@@ -23,6 +23,8 @@ Independent project. No Cowboy files are changed. No external account, telemetry
 
 ## Testing
 
+Version 1.0.2 requires PHP cURL with TLS support for Cowboy HTTP requests. It checks rules directly in the database and uses an isolated cURL transport after WordPress request validation. Stream fallback, WordPress HTTP proxies and file streaming are refused for this tool. Site-wide cURL hooks, including any that implement policy, will not see this tool's handle. Keep network restrictions at the hosting layer if required. Other plugins keep their own HTTP behavior.
+
 Version 1.0.1 hardens rule updates against concurrent edits and checks headers again after WordPress request filters. GET and HEAD must have no body. Direct Cowboy requests enforce certificate validation with WordPress's bundled CA certificates. Update via the release ZIP to retain existing rules.
 
 [Cowboy MCP compatibility](https://github.com/bidrachav/cowboy-https-guard/actions/workflows/compatibility.yml) checks WordPress.org every six hours and on pushes to main. Run workflow manually to force a fresh test. The matrix includes the pinned version and newer stable versions listed through the latest release. Scheduled runs reuse successful results by version and commit until cache eviction. Failures are retried at the next check.

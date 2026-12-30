@@ -13,7 +13,7 @@ add_action('admin_notices', static function(){
 // Match the exact serialized snapshot so a stale writer cannot undo a revocation.
 function save_rules(array $before, array $after): bool {
     global $wpdb;
-    if ($before === $after) return true;
+    if ($before === $after) return stored_rules() === $before;
     $changed = $wpdb->query($wpdb->prepare(
         "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND BINARY option_value = %s",
         serialize($after), RULES, serialize($before)
@@ -31,7 +31,8 @@ function save_rules(array $before, array $after): bool {
 }
 function page() {
     if (!current_user_can('manage_options')) wp_die('Administrator permission required.');
-    $rules = (array)get_option(RULES,[]);
+    $rules = stored_rules();
+    if ($rules === null) wp_die('Cannot read HTTPS Guard rules. Check database access.');
     $before = $rules;
     $message = '';
     $error = false;
@@ -60,7 +61,7 @@ function page() {
             if (!save_rules($before,$rules)) {
                 $error=true;
                 $message='Could not save. Another administrator may have changed the rules. Check the current list and retry.';
-                $rules=(array)get_option(RULES,[]);
+                $rules=stored_rules() ?? [];
             }
         }
     }
