@@ -89,12 +89,7 @@ async function request(ctx) {
     const pr=verifiedPR(ctx,prs[0].number);
     console.log(pr.html_url);
     output('pr',pr.number);
-    // Owner-side automation requests Copilot. PR creation alone is not approval.
-    const started=api('commits/'+review+'/check-runs?per_page=100').check_runs
-        .some(c=>c.name==='copilot-pull-request-reviewer');
-    output('started',String(started));
-    if (!started) appendFileSync(env.GITHUB_STEP_SUMMARY,
-        'Waiting for the signed-in Copilot reviewer request on '+pr.html_url+'. No publication. The next scheduled check will resume.\n');
+    appendFileSync(env.GITHUB_STEP_SUMMARY,'Full security review: '+pr.html_url+'\n');
 }
 if (mode==='prepare') prepare();
 else if (mode==='request') await request(snapshot());

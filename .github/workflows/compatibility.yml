@@ -120,7 +120,6 @@ jobs:
       checks: read
     outputs:
       pr: ${{ steps.request.outputs.pr }}
-      started: ${{ steps.request.outputs.started }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -130,9 +129,58 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COWBOY_VERSION: ${{ needs.discover.outputs.target }}
         run: node release/guard.mjs request
+  copilot:
+    needs: review
+    if: github.ref == 'refs/heads/main' && github.repository == 'bidrachav/cowboy-https-guard'
+    runs-on: ubuntu-24.04
+    environment: guard-review
+    concurrency: guard-request-${{ needs.review.outputs.pr }}
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      checks: read
+      contents: read
+    env:
+      PR: ${{ needs.review.outputs.pr }}
+    outputs:
+      started: ${{ steps.existing.outputs.found == 'true' || steps.submit.outputs.accepted == 'true' }}
+    steps:
+      # No checkout or external actions in this job. The personal credential
+      # is available only to the single POST step, never to upstream PHP.
+      - name: Check the review target and avoid duplicate requests
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+          path="repos/$GITHUB_REPOSITORY"
+          pr=$(gh api "$path/pulls/$PR")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and .user.login == "github-actions[bot]" and
+            .head.repo.full_name == $repo and .head.ref == ("guard-review/" + .head.sha) and
+            .base.ref == "review/security-base" and .base.sha == "b30c8a9283c89e0782f09b2a3e36585c9426bc06"
+          ' <<< "$pr" >/dev/null
+          sha=$(jq -r .head.sha <<< "$pr")
+          checks=$(gh api "$path/commits/$sha/check-runs?per_page=100" --jq '[.check_runs[] | select(.name=="copilot-pull-request-reviewer")] | length')
+          events=$(gh api "$path/issues/$PR/timeline?per_page=100" --jq '[.[] | select(.event=="review_requested" and .requested_reviewer.login=="Copilot")] | length')
+          if ((checks || events)); then echo 'found=true' >> "$GITHUB_OUTPUT"; fi
+      - name: Request Copilot using the licensed reviewer identity
+        id: submit
+        if: steps.existing.outputs.found != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::warning::COPILOT_REVIEW_TOKEN is missing in guard-review. Waiting for review. Publication blocked."
+            exit 0
+          fi
+          gh api --silent -X POST -H 'X-GitHub-Api-Version: 2026-03-10' "repos/$GITHUB_REPOSITORY/pulls/$PR/copilot-code-review"
+          echo 'accepted=true' >> "$GITHUB_OUTPUT"
   verdict:
-    needs: [discover, review]
-    if: needs.review.outputs.started == 'true'
+    needs: [discover, review, copilot]
+    if: needs.copilot.outputs.started == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     permissions:
@@ -151,7 +199,7 @@ jobs:
         run: node release/guard.mjs verdict
   publish:
     if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && needs.discover.outputs.target != needs.discover.outputs.pin && needs.verdict.result == 'success'
-    needs: [discover, test, review, verdict]
+    needs: [discover, test, review, copilot, verdict]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency: guard-production-release
