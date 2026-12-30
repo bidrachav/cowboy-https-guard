@@ -89,14 +89,81 @@ async function request(ctx) {
     const pr=verifiedPR(ctx,prs[0].number);
     console.log(pr.html_url);
     output('pr',pr.number);
-    const requested=()=>api('commits/'+review+'/check-runs').check_runs.some(c=>c.name==='copilot-pull-request-reviewer')
-        || api('issues/'+pr.number+'/timeline?per_page=100').some(e=>e.event==='review_requested' && e.requested_reviewer?.login==='Copilot');
-    if (!requested()) {
-        try { gh('pr','edit',String(pr.number),'--add-reviewer','@copilot'); }
-        catch { console.log('Checking GitHub for a recorded review request'); }
-        await pause(6000);
-        assert(requested(),'Copilot request not recorded. Publication blocked.');
-    }
+    // Native Copilot rule targets review/security-base. Never trust PR creation as approval.
 }
 if (mode==='prepare') prepare();
 else if (mode==='request') await request(snapshot());
+else if (mode==='self-test') selfTest();
+else if (mode==='verdict' || mode==='publish') {
+    const ctx=snapshot();
+    const number=env.REVIEW_PR;
+    verifiedPR(ctx,number);
+    for (let attempt=0; ; attempt++) {
+        const checks=api('commits/'+ctx.review+'/check-runs?per_page=100').check_runs
+            .filter(c=>c.name==='copilot-pull-request-reviewer');
+        if (checks.length===1 && checks[0].status==='completed') {
+            assert.equal(checks[0].conclusion,'success','Copilot did not finish successfully');
+            break;
+        }
+        assert(mode==='verdict' && attempt<55 && (checks.length || attempt<5),
+            'No completed Copilot review. Publication blocked.');
+        await pause(30000);
+    }
+    const pr=verifiedPR(ctx,number);
+    const reviews=api('pulls/'+number+'/reviews?per_page=100');
+    assert(clean(ctx,reviews,pr.review_comments),'Missing, incomplete or non-clean Copilot verdict. Publication blocked.');
+    console.log('Verified clean full review for '+ctx.review);
+    if (mode==='publish') publish(ctx,pr);
+} else throw Error('Unknown mode');
+
+function clean(ctx,reviews,comments) {
+    if (comments!==0 || reviews.length!==1) return false;
+    const r=reviews[0];
+    if (r.user?.id!==175728472 || r.user.login!=='copilot-pull-request-reviewer[bot]'
+        || r.state!=='COMMENTED' || r.commit_id!==ctx.review) return false;
+    const body=(r.body||'').replaceAll('\u200b','').replaceAll('\r','');
+    const covered=new Set([...body.matchAll(/^\| \x60([^\x60\n]+)\x60 \|/gm)].map(m=>m[1]));
+    return /^### 🟢 Approval recommended$/m.test(body)
+        && /^\*\*No open issues\*\*/m.test(body)
+        && !/Changes recommended|skipped files|could not review/i.test(body)
+        && ctx.paths.every(p=>covered.has(p));
+}
+
+function selfTest() {
+    const ctx={review:'test',paths:['file.php']};
+    const r={user:{id:175728472,login:'copilot-pull-request-reviewer[bot]'},state:'COMMENTED',
+        commit_id:'test',body:"### 🟢 Approval recommended\n**No open issues** 🎉\n| \x60file.php\x60 | OK |"};
+    assert(clean(ctx,[r],0));
+    for (const change of [{user:{}},{commit_id:'old'},{body:''},{state:'DISMISSED'},
+        {body:r.body+'\nChanges recommended'},{body:r.body.replace('file.php','other.php')}]) {
+        assert(!clean(ctx,[{...r,...change}],0));
+    }
+    assert(!clean(ctx,[r],1) && !clean(ctx,[],0) && !clean(ctx,[r,r],0));
+}
+
+function publish(ctx,pr) {
+    assert.equal(env.GITHUB_EVENT_NAME,'schedule');
+    assert.equal(env.GITHUB_REF,'refs/heads/main');
+    assert.equal(env.GITHUB_REPOSITORY,repo);
+    assert.notEqual(target,pin);
+    const tag='v'+next;
+    const zip='cowboy-https-guard.zip';
+    const main=()=>api('git/ref/heads/main').object.sha;
+    assert.equal(main(),env.GITHUB_SHA,'Main changed. Retest before publishing.');
+    git('archive','--format=zip','--prefix=cowboy-https-guard/','-o',zip,ctx.candidate,...files.slice(0,3));
+    // Tag first. A failed upload can resume using the identical deterministic commit.
+    git('push','origin',ctx.candidate+':refs/tags/'+tag);
+    assert.equal(api('git/ref/tags/'+tag).object.sha,ctx.candidate);
+    const existing=api('releases?per_page=100').find(r=>r.tag_name===tag);
+    if (!existing) {
+        gh('release','create',tag,'--verify-tag','--draft','--title','Cowboy HTTPS Guard '+next,
+            '--notes','For Cowboy MCP '+target+' with Power Mode off. Requires PHP cURL with TLS. Full review: '+pr.html_url);
+    }
+    if (!existing || existing.draft) gh('release','upload',tag,zip,'--clobber');
+    gh('release','download',tag,'--pattern',zip,'--output','verify.zip');
+    assert(readFileSync(zip).equals(readFileSync('verify.zip')),'Release ZIP mismatch');
+    assert.equal(main(),env.GITHUB_SHA);
+    if (!existing || existing.draft) gh('release','edit',tag,'--draft=false','--latest');
+    git('push','origin',ctx.candidate+':refs/heads/main');
+    console.log('Published '+tag+' for Cowboy MCP '+target);
+}

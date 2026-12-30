@@ -8,19 +8,7 @@ on:
 permissions:
   contents: read
 jobs:
-  probe:
-    if: github.ref == 'refs/heads/automation/guard-release'
-    runs-on: ubuntu-24.04
-    permissions:
-      pull-requests: write
-      contents: read
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api repos/bidrachav/cowboy-https-guard/pulls/6/requested_reviewers -f 'reviewers[]=copilot-pull-request-reviewer[bot]' --jq '.requested_reviewers[].login'
   discover:
-    if: github.ref != 'refs/heads/automation/guard-release'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -33,6 +21,9 @@ jobs:
           persist-credentials: false
       - id: feed
         run: python3 tests/releases.py
+      - run: node release/guard.mjs self-test
+        env:
+          COWBOY_VERSION: ${{ steps.feed.outputs.pin }}
   test:
     needs: discover
     runs-on: ubuntu-24.04
@@ -137,3 +128,40 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COWBOY_VERSION: ${{ needs.discover.outputs.target }}
         run: node release/guard.mjs request
+  verdict:
+    needs: [discover, review]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COWBOY_VERSION: ${{ needs.discover.outputs.target }}
+          REVIEW_PR: ${{ needs.review.outputs.pr }}
+        run: node release/guard.mjs verdict
+  publish:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && needs.discover.outputs.target != needs.discover.outputs.pin
+    needs: [discover, test, review, verdict]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: guard-production-release
+    permissions:
+      contents: write
+      pull-requests: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COWBOY_VERSION: ${{ needs.discover.outputs.target }}
+          REVIEW_PR: ${{ needs.review.outputs.pr }}
+        run: node release/guard.mjs publish
