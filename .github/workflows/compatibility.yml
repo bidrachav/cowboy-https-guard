@@ -1,0 +1,93 @@
+name: Cowboy MCP compatibility
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.feed.outputs.versions }}
+      pin: ${{ steps.feed.outputs.pin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: feed
+        run: python3 tests/releases.py
+  test:
+    needs: discover
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.discover.outputs.versions) }}
+    name: Cowboy ${{ matrix.version }}
+    env:
+      COWBOY_VERSION: ${{ matrix.version }}
+      PIN: ${{ needs.discover.outputs.pin }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tested
+        with:
+          path: .compat-passed
+          key: success-${{ github.sha }}-${{ matrix.version }}
+      - name: Test plugin pair on disposable WordPress
+        if: github.event_name != 'schedule' || steps.tested.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          site="$RUNNER_TEMP/wp"
+          export COWBOY_SRC="$site/wp-content/plugins/cowboy-mcp"
+          guard="$site/wp-content/plugins/cowboy-https-guard"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "$RUNNER_TEMP/wp.phar"
+          wp() { php "$RUNNER_TEMP/wp.phar" --path="$site" "$@"; }
+          sudo systemctl start mysql
+          mysql -uroot -proot -e 'CREATE DATABASE guard_test'
+          mkdir -p "$site"
+          wp core download
+          wp config create --dbname=guard_test --dbuser=root --dbpass=root
+          wp core install --url=http://localhost --title=Test --admin_user=runner --admin_password="$(openssl rand -hex 24)" --admin_email=test@example.org --skip-email
+          curl -fsSL --retry 3 "https://downloads.wordpress.org/plugin/cowboy-mcp.$COWBOY_VERSION.zip" -o "$RUNNER_TEMP/cowboy.zip"
+          wp plugin install "$RUNNER_TEMP/cowboy.zip" --activate
+          mkdir -p "$guard"
+          cp admin.php cowboy-https-guard.php "$guard/"
+          if [[ "$PIN" != "$COWBOY_VERSION" ]]; then
+            echo "::warning::Candidate $COWBOY_VERSION is not approved. Testing a disposable copy only."
+            sed -i "s/^const COMPATIBLE = '.*';/const COMPATIBLE = '$COWBOY_VERSION';/" "$guard/cowboy-https-guard.php"
+          fi
+          wp plugin activate cowboy-https-guard
+          # Local-only route on the disposable VM. Cowboy refuses loopback names.
+          sudo ip addr add 93.184.216.34/32 dev lo
+          echo '93.184.216.34 guard.test wrong.test untrusted.test' | sudo tee -a /etc/hosts
+          for host in guard untrusted; do
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$host.test" -addext "subjectAltName=DNS:$host.test" -keyout "$RUNNER_TEMP/$host.key" -out "$RUNNER_TEMP/$host.crt" 2>/dev/null
+          done
+          cat "$RUNNER_TEMP/guard.crt" >> "$site/wp-includes/certificates/ca-bundle.crt"
+          sudo python3 tests/tls_server.py "$RUNNER_TEMP" &
+          tls_pid=$!
+          trap 'sudo kill "$tls_pid" || true' EXIT
+          sleep 1
+          wp eval-file "$PWD/tests/wordpress.php"
+          php -d disable_functions=curl_init "$RUNNER_TEMP/wp.phar" --path="$site" eval-file "$PWD/tests/no-curl.php"
+          mkdir "$guard/tests"
+          cp tests/check.php "$guard/tests/"
+          php "$guard/tests/check.php" | tee "$RUNNER_TEMP/result"
+          grep -q '^PASS clear history' "$RUNNER_TEMP/result"
+          touch .compat-passed
+      - name: Summarize
+        if: always()
+        run: |
+          echo "Cowboy $COWBOY_VERSION · Guard pin $PIN · ${{ job.status }} · cached result available: ${{ steps.tested.outputs.cache-hit }}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PIN" != "$COWBOY_VERSION" ]]; then
+            echo 'Candidate only. Review required before changing production compatibility.' >> "$GITHUB_STEP_SUMMARY"
+          fi
