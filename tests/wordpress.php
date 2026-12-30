@@ -7,6 +7,7 @@ wp_set_current_user(1);
 $url = 'https://api.example.com/orders';
 $args = ['method'=>'POST','url'=>$url];
 require_once WP_PLUGIN_DIR.'/cowboy-https-guard/admin.php';
+require getenv('GITHUB_WORKSPACE').'/tests/admin.php';
 $snapshot = ['POST '.$url];
 if (!CowboyHttpsGuard\save_rules([], $snapshot)
     || !CowboyHttpsGuard\save_rules($snapshot, [])

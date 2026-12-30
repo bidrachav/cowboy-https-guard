@@ -28,7 +28,10 @@ jobs:
       fail-fast: false
       matrix:
         version: ${{ fromJSON(needs.discover.outputs.versions) }}
-    name: Cowboy ${{ matrix.version }}
+        stack:
+          - {wp: '6.2', php: '8.0'}
+          - {wp: 'latest', php: 'latest'}
+    name: Cowboy ${{ matrix.version }} / WP ${{ matrix.stack.wp }} / PHP ${{ matrix.stack.php }}
     env:
       COWBOY_VERSION: ${{ matrix.version }}
       PIN: ${{ needs.discover.outputs.pin }}
@@ -36,11 +39,28 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2
+        with:
+          php-version: ${{ matrix.stack.php }}
+          extensions: curl, mysqli
+          coverage: none
+      - name: Resolve exact runtime versions
+        id: stack
+        env:
+          WP_VERSION: ${{ matrix.stack.wp }}
+        run: |
+          set -euo pipefail
+          site="$RUNNER_TEMP/wp"
+          mkdir -p "$site"
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "$RUNNER_TEMP/wp.phar"
+          php "$RUNNER_TEMP/wp.phar" --path="$site" core download --version="$WP_VERSION"
+          echo "wp=$(php "$RUNNER_TEMP/wp.phar" --path="$site" core version)" >> "$GITHUB_OUTPUT"
+          echo "php=$(php -r 'echo PHP_VERSION;')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: tested
         with:
           path: .compat-passed
-          key: success-${{ github.sha }}-${{ matrix.version }}
+          key: success-${{ github.sha }}-${{ matrix.version }}-wp${{ steps.stack.outputs.wp }}-php${{ steps.stack.outputs.php }}
       - name: Test plugin pair on disposable WordPress
         if: github.event_name != 'schedule' || steps.tested.outputs.cache-hit != 'true'
         shell: bash
@@ -49,12 +69,9 @@ jobs:
           site="$RUNNER_TEMP/wp"
           export COWBOY_SRC="$site/wp-content/plugins/cowboy-mcp"
           guard="$site/wp-content/plugins/cowboy-https-guard"
-          curl -fsSL --retry 3 https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar -o "$RUNNER_TEMP/wp.phar"
           wp() { php "$RUNNER_TEMP/wp.phar" --path="$site" "$@"; }
           sudo systemctl start mysql
           mysql -uroot -proot -e 'CREATE DATABASE guard_test'
-          mkdir -p "$site"
-          wp core download
           wp config create --dbname=guard_test --dbuser=root --dbpass=root
           wp core install --url=http://localhost --title=Test --admin_user=runner --admin_password="$(openssl rand -hex 24)" --admin_email=test@example.org --skip-email
           curl -fsSL --retry 3 "https://downloads.wordpress.org/plugin/cowboy-mcp.$COWBOY_VERSION.zip" -o "$RUNNER_TEMP/cowboy.zip"
