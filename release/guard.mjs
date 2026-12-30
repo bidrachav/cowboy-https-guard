@@ -89,7 +89,12 @@ async function request(ctx) {
     const pr=verifiedPR(ctx,prs[0].number);
     console.log(pr.html_url);
     output('pr',pr.number);
-    // Native Copilot rule targets review/security-base. Never trust PR creation as approval.
+    // Owner-side automation requests Copilot. PR creation alone is not approval.
+    const started=api('commits/'+review+'/check-runs?per_page=100').check_runs
+        .some(c=>c.name==='copilot-pull-request-reviewer');
+    output('started',String(started));
+    if (!started) appendFileSync(env.GITHUB_STEP_SUMMARY,
+        'Waiting for the signed-in Copilot reviewer request on '+pr.html_url+'. No publication. The next scheduled check will resume.\n');
 }
 if (mode==='prepare') prepare();
 else if (mode==='request') await request(snapshot());
@@ -98,19 +103,21 @@ else if (mode==='verdict' || mode==='publish') {
     const ctx=snapshot();
     const number=env.REVIEW_PR;
     verifiedPR(ctx,number);
+    let reviews;
     for (let attempt=0; ; attempt++) {
         const checks=api('commits/'+ctx.review+'/check-runs?per_page=100').check_runs
             .filter(c=>c.name==='copilot-pull-request-reviewer');
         if (checks.length===1 && checks[0].status==='completed') {
             assert.equal(checks[0].conclusion,'success','Copilot did not finish successfully');
-            break;
+            // GitHub may complete the check shortly before persisting the review.
+            reviews=api('pulls/'+number+'/reviews?per_page=100');
+            if (reviews.length) break;
         }
-        assert(mode==='verdict' && attempt<55 && (checks.length || attempt<5),
+        assert(attempt<(mode==='verdict'?50:4) && (checks.length || attempt<5),
             'No completed Copilot review. Publication blocked.');
         await pause(30000);
     }
     const pr=verifiedPR(ctx,number);
-    const reviews=api('pulls/'+number+'/reviews?per_page=100');
     assert(clean(ctx,reviews,pr.review_comments),'Missing, incomplete or non-clean Copilot verdict. Publication blocked.');
     console.log('Verified clean full review for '+ctx.review);
     if (mode==='publish') publish(ctx,pr);
@@ -149,10 +156,16 @@ function publish(ctx,pr) {
     const tag='v'+next;
     const zip='cowboy-https-guard.zip';
     const main=()=>api('git/ref/heads/main').object.sha;
-    assert.equal(main(),env.GITHUB_SHA,'Main changed. Retest before publishing.');
+    const start=main();
+    assert(start===env.GITHUB_SHA || start===ctx.candidate,'Main changed. Retest before publishing.');
     git('archive','--format=zip','--prefix=cowboy-https-guard/','-o',zip,ctx.candidate,...files.slice(0,3));
-    // Tag first. A failed upload can resume using the identical deterministic commit.
-    git('push','origin',ctx.candidate+':refs/tags/'+tag);
+    // Update both refs together. Never replace a tag or move a different main.
+    // Rerunning a failed upload from the original run reuses this exact pair.
+    assert.equal(git('rev-parse',ctx.candidate+'^'),env.GITHUB_SHA);
+    if (start===env.GITHUB_SHA) {
+        git('push','--atomic','--force-with-lease=refs/heads/main:'+env.GITHUB_SHA,
+            'origin',ctx.candidate+':refs/heads/main',ctx.candidate+':refs/tags/'+tag);
+    }
     assert.equal(api('git/ref/tags/'+tag).object.sha,ctx.candidate);
     const existing=api('releases?per_page=100').find(r=>r.tag_name===tag);
     if (!existing) {
@@ -162,8 +175,7 @@ function publish(ctx,pr) {
     if (!existing || existing.draft) gh('release','upload',tag,zip,'--clobber');
     gh('release','download',tag,'--pattern',zip,'--output','verify.zip');
     assert(readFileSync(zip).equals(readFileSync('verify.zip')),'Release ZIP mismatch');
-    assert.equal(main(),env.GITHUB_SHA);
+    assert.equal(main(),ctx.candidate);
     if (!existing || existing.draft) gh('release','edit',tag,'--draft=false','--latest');
-    git('push','origin',ctx.candidate+':refs/heads/main');
     console.log('Published '+tag+' for Cowboy MCP '+target);
 }

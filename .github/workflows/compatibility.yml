@@ -117,8 +117,10 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      checks: read
     outputs:
       pr: ${{ steps.request.outputs.pr }}
+      started: ${{ steps.request.outputs.started }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -130,6 +132,7 @@ jobs:
         run: node release/guard.mjs request
   verdict:
     needs: [discover, review]
+    if: needs.review.outputs.started == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     permissions:
@@ -147,7 +150,7 @@ jobs:
           REVIEW_PR: ${{ needs.review.outputs.pr }}
         run: node release/guard.mjs verdict
   publish:
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && needs.discover.outputs.target != needs.discover.outputs.pin
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && needs.discover.outputs.target != needs.discover.outputs.pin && needs.verdict.result == 'success'
     needs: [discover, test, review, verdict]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
