@@ -66,6 +66,10 @@ jobs:
             sed -i "s/^const COMPATIBLE = '.*';/const COMPATIBLE = '$COWBOY_VERSION';/" "$guard/cowboy-https-guard.php"
           fi
           wp plugin activate cowboy-https-guard
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem" 2>/dev/null
+          openssl s_server -accept 127.0.0.1:18443 -key "$RUNNER_TEMP/key.pem" -cert "$RUNNER_TEMP/cert.pem" -www -quiet &
+          tls_pid=$!
+          trap 'kill "$tls_pid" || true' EXIT
           wp eval-file "$PWD/tests/wordpress.php"
           mkdir "$guard/tests"
           cp tests/check.php "$guard/tests/"

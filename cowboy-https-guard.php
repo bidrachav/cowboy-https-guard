@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Cowboy HTTPS Guard
  * Description: Built to work with Cowboy MCP. Adds outbound filtering to wp_http_request using an exact HTTPS endpoint and method allowlist.
- * Version: 1.0.1
+ * Version: 1.0.2
  * Requires PHP: 8.0
  * Requires at least: 6.2
  * License: GPL-2.0-or-later
@@ -39,7 +39,28 @@ function event(string $result, $method, $url): void {
     update_option(LOG, array_slice($events,0,30), false);
 }
 
+// A persistent option cache can outlive an administrator's revocation.
+// Null signals an error, never an empty snapshot eligible for an insert.
+function stored_rules(): ?array {
+    global $wpdb;
+    $raw = $wpdb->get_var($wpdb->prepare(
+        "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", RULES
+    ));
+    if ($wpdb->last_error !== '') return null;
+    if ($raw === null) return [];
+    $rules = @unserialize($raw, ['allowed_classes'=>false]);
+    if (!is_array($rules)) return null;
+    foreach ($rules as $rule) if (!is_string($rule)) return null;
+    return $rules;
+}
+
+function approved($method,$url): bool {
+    return valid_url($url) && in_array($method, METHODS, true)
+        && in_array($method.' '.$url, stored_rules() ?? [], true);
+}
+
 function request_issue($method, $args): string {
+    if (!empty($args['cookies'])) return 'Blocked cookies';
     $body = $args['body'] ?? null;
     if (in_array($method, ['GET','HEAD'], true) && !in_array($body, [null,'',[]], true)) {
         return 'Blocked query body';
@@ -61,8 +82,7 @@ function permitted($ok, $name, $args) {
     $method = $args['method'] ?? 'GET';
     $reason = 'Denied';
     if (!ready()) $reason = 'Compatibility or Power Mode';
-    elseif (valid_url($url) && in_array($method, METHODS, true)
-        && in_array($method.' '.$url, (array)get_option(RULES,[]), true)) {
+    elseif (approved($method,$url)) {
         $reason = request_issue($method,$args) ?: 'Allowed';
     }
     event($reason,$method,$url);
@@ -72,12 +92,13 @@ add_filter('cowboy_mcp_tool_allowed', __NAMESPACE__.'\permitted', PHP_INT_MAX, 3
 
 // Only the nearest WordPress HTTP wrapper counts. Nested requests by other
 // plugins must never inherit the policy of an outer Cowboy call.
-function direct_call(): bool {
+function direct_call(&$original = null): bool {
     if (!defined('COWBOY_MCP_PATH')) return false;
-    $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 16);
+    $trace = debug_backtrace(func_num_args() ? 0 : DEBUG_BACKTRACE_IGNORE_ARGS, 32);
     foreach ($trace as $i=>$frame) {
         if (($frame['class']??'') !== 'WP_Http' || $frame['function'] !== 'request') continue;
         $caller = $trace[$i+1] ?? [];
+        $original = $caller['args'] ?? [];
         return !isset($caller['class'])
             && in_array($caller['function']??'', ['wp_safe_remote_request','wp_remote_request'], true)
             && wp_normalize_path($caller['file']??'') === wp_normalize_path(COWBOY_MCP_PATH.'includes/tools/core/diagnostics.php');
@@ -89,8 +110,7 @@ function direct_call(): bool {
 function before_transport($pre, $args, $url) {
     if (!direct_call()) return $pre;
     $method = $args['method'] ?? '';
-    if (!ready() || !valid_url($url) || !in_array($method, METHODS, true)
-        || !in_array($method.' '.$url, (array)get_option(RULES,[]), true)
+    if (!ready() || !approved($method,$url)
         || request_issue($method,$args) !== ''
         || ($args['sslverify']??null) !== true || empty($args['reject_unsafe_urls'])
         || !isset($args['redirection']) || $args['redirection'] !== 0 || $pre !== false) {
@@ -106,6 +126,37 @@ function verify_tls($verify) {
     return direct_call() ? ABSPATH.WPINC.'/certificates/ca-bundle.crt' : $verify;
 }
 add_filter('https_ssl_verify', __NAMESPACE__.'\verify_tls', PHP_INT_MAX);
+
+// Requests passes these values by reference to WordPress actions. Reject
+// changes even between two approved endpoints to avoid forwarding credentials.
+function final_request($url,$headers,$body,$method,$options) {
+    if (!direct_call($original)) return;
+    if ($url !== ($original[0]??null) || $method !== ($original[1]['method']??null)
+        || !approved($method,$url) || request_issue($method,compact('headers','body')) !== ''
+        || ($options['type']??null) !== $method
+        || ($options['follow_redirects']??null) !== false
+        || ($options['verify']??null) !== verify_tls(false)
+        || ($options['verifyname']??null) !== true
+        || !empty($options['auth']) || !empty($options['transport'])
+        || (!in_array($method,['GET','HEAD'],true) && ($options['data_format']??null)!=='body')) {
+        throw new \WpOrg\Requests\Exception('Cowboy HTTPS Guard refused a modified request.', 'guard_modified');
+    }
+}
+add_action('requests-requests.before_request', __NAMESPACE__.'\final_request', PHP_INT_MAX, 5);
+
+function final_curl($handle) {
+    if (!direct_call($original)) return;
+    $url = $original[0]??null;
+    if (!approved($original[1]['method']??null,$url)
+        || curl_getinfo($handle,CURLINFO_EFFECTIVE_URL) !== $url
+        || !curl_setopt_array($handle, [
+            CURLOPT_SSL_VERIFYPEER=>true, CURLOPT_SSL_VERIFYHOST=>2,
+            CURLOPT_FOLLOWLOCATION=>false, CURLOPT_CAINFO=>ABSPATH.WPINC.'/certificates/ca-bundle.crt'
+        ])) {
+        throw new \WpOrg\Requests\Exception('Cowboy HTTPS Guard refused the cURL transport.', 'guard_curl');
+    }
+}
+add_action('requests-curl.before_send', __NAMESPACE__.'\final_curl', PHP_INT_MAX);
 
 // Cowboy follows Location manually even when WordPress has redirection set to 0.
 function response($response, $args, $url) {

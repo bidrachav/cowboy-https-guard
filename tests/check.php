@@ -5,6 +5,8 @@ define('ABSPATH',__DIR__);
 define('WPINC','/wp-includes');
 $wpdb = new class {
     public $options='wp_options';
+    public $last_error='';
+    function get_var($q){return isset($GLOBALS['db'][$q[1]]) ? serialize($GLOBALS['db'][$q[1]]) : null;}
     function prepare(...$args){return $args;}
     function query($q){
         global $db;
@@ -104,7 +106,12 @@ foreach (['Host'=>'other.example','Accept'=>"a\nb"] as $k=>$v) {
     $mutation=['headers'=>[$k=>$v]];
     check($handler($args)->code==='guard_denied','processed header '.$k);
 }
+$mutation=['cookies'=>['session'=>'unexpected']];
+check($handler($args)->code==='guard_denied','processed cookies denied');
 $mutation=[];
+$wpdb->last_error='unavailable';
+check(!$ok($args)&&$handler($args)->code==='guard_denied','database unavailable');
+$wpdb->last_error='';
 foreach (['GET','HEAD'] as $method) {
     submit(['guard_op'=>'add','method'=>$method,'endpoint'=>$url]);
     $read=['method'=>$method,'url'=>$url];
@@ -114,6 +121,7 @@ foreach (['GET','HEAD'] as $method) {
     $mutation=[];
 }
 $old=get_option(CowboyHttpsGuard\RULES);
+check(!CowboyHttpsGuard\save_rules([],[]),'stale no-op rejected');
 submit(['guard_op'=>'remove','rule'=>'POST '.$url]);
 check(!CowboyHttpsGuard\save_rules($old,array_merge($old,['POST https://other.example/'])),'stale edit rejected');
 check(!$ok($args),'remove');
