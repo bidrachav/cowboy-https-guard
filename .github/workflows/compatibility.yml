@@ -14,6 +14,7 @@ jobs:
     outputs:
       versions: ${{ steps.feed.outputs.versions }}
       pin: ${{ steps.feed.outputs.pin }}
+      target: ${{ steps.feed.outputs.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,12 +63,13 @@ jobs:
           path: .compat-passed
           key: success-${{ github.sha }}-${{ matrix.version }}-wp${{ steps.stack.outputs.wp }}-php${{ steps.stack.outputs.php }}
       - name: Test plugin pair on disposable WordPress
-        if: github.event_name != 'schedule' || steps.tested.outputs.cache-hit != 'true'
+        if: github.event_name != 'schedule' || steps.tested.outputs.cache-hit != 'true' || matrix.version != needs.discover.outputs.pin
         shell: bash
         run: |
           set -euo pipefail
           site="$RUNNER_TEMP/wp"
           export COWBOY_SRC="$site/wp-content/plugins/cowboy-mcp"
+          node release/guard.mjs prepare
           guard="$site/wp-content/plugins/cowboy-https-guard"
           wp() { php "$RUNNER_TEMP/wp.phar" --path="$site" "$@"; }
           sudo systemctl start mysql
@@ -78,10 +80,6 @@ jobs:
           wp plugin install "$RUNNER_TEMP/cowboy.zip" --activate
           mkdir -p "$guard"
           cp admin.php cowboy-https-guard.php "$guard/"
-          if [[ "$PIN" != "$COWBOY_VERSION" ]]; then
-            echo "::warning::Candidate $COWBOY_VERSION is not approved. Testing a disposable copy only."
-            sed -i "s/^const COMPATIBLE = '.*';/const COMPATIBLE = '$COWBOY_VERSION';/" "$guard/cowboy-https-guard.php"
-          fi
           wp plugin activate cowboy-https-guard
           # Local-only route on the disposable VM. Cowboy refuses loopback names.
           sudo ip addr add 93.184.216.34/32 dev lo
@@ -108,3 +106,22 @@ jobs:
           if [[ "$PIN" != "$COWBOY_VERSION" ]]; then
             echo 'Candidate only. Review required before changing production compatibility.' >> "$GITHUB_STEP_SUMMARY"
           fi
+  review:
+    needs: [discover, test]
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.discover.outputs.target != needs.discover.outputs.pin)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      pr: ${{ steps.request.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COWBOY_VERSION: ${{ needs.discover.outputs.target }}
+        run: node release/guard.mjs request
