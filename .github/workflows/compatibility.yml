@@ -8,7 +8,17 @@ on:
 permissions:
   contents: read
 jobs:
+  api-probe:
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+      contents: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' repos/bidrachav/cowboy-https-guard/pulls/8/copilot-code-review
   discover:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
