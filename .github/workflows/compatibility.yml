@@ -8,7 +8,19 @@ on:
 permissions:
   contents: read
 jobs:
+  probe:
+    if: github.ref == 'refs/heads/automation/guard-release'
+    runs-on: ubuntu-24.04
+    permissions:
+      pull-requests: write
+      contents: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/bidrachav/cowboy-https-guard/pulls/6/requested_reviewers -f 'reviewers[]=copilot-pull-request-reviewer[bot]' --jq '.requested_reviewers[].login'
   discover:
+    if: github.ref != 'refs/heads/automation/guard-release'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
