@@ -25,4 +25,4 @@ print("Latest:", latest, "Guard pin:", pin, "Test candidates:", versions)
 with open(os.environ["GITHUB_OUTPUT"], "a") as output:
     print("versions=" + json.dumps(versions), file=output)
     print("pin=" + pin, file=output)
-    print("target=" + (versions[1] if len(versions)>1 else pin), file=output)
+    print("target=" + latest, file=output)
