@@ -27,9 +27,17 @@ Version 1.0.2 requires PHP cURL with TLS support for Cowboy HTTP requests. It ch
 
 Version 1.0.1 hardens rule updates against concurrent edits and checks headers again after WordPress request filters. GET and HEAD must have no body. Direct Cowboy requests enforce certificate validation with WordPress's bundled CA certificates. Update via the release ZIP to retain existing rules.
 
-[Cowboy MCP compatibility](https://github.com/bidrachav/cowboy-https-guard/actions/workflows/compatibility.yml) checks WordPress.org every six hours and on pushes to main. Run workflow manually to force a fresh test. The matrix includes the pinned version and newer stable versions listed through the latest release. Scheduled runs reuse successful results by version and commit until cache eviction. Failures are retried at the next check.
+[Cowboy MCP compatibility](https://github.com/bidrachav/cowboy-https-guard/actions/workflows/compatibility.yml) checks WordPress.org each Monday at 12:23 UTC and tests pushes to main. Run the workflow manually for a nonpublishing rehearsal. The matrix includes the pinned version and newer stable versions listed through the latest release. Only a scheduled run or its rerun can publish.
 
-Actions installs both plugins in a disposable WordPress site, verifies option protection and direct and nested tool denials, and runs the simulated transport suite. For unapproved versions only the temporary Guard copy gets a changed pin. Passing tests do not authorize a new version, update your site or publish a release. Check the Actions tab for failures and candidate results. GitHub can pause public repository schedules after 60 days of inactivity.
+The test matrix installs both plugins on disposable sites using the minimum and latest WordPress/PHP pairs. It exercises administrative permissions, option protection, direct and nested tool denials, TLS and request isolation. New candidates always run fresh tests.
+
+## Automated compatibility releases
+
+If several stable Cowboy versions appeared that week, the workflow tests them all and targets the latest for a single release. The build increments Guard's patch number, updates the exact Cowboy pin and prepares a full review snapshot against the isolated review/security-base branch. Never merge these review PRs. A Monday Codex automation requests Copilot through the maintainer's signed-in GitHub CLI because the Actions bot cannot reliably do so. Keep Codex available and gh signed in. After the review request is recorded, the automation reruns that week's scheduled job to retest and check the verdict. A missed request can resume at the next weekly check.
+
+The gate checks the review commit, Copilot bot identity, successful check, explicit clean verdict, file coverage and absence of review comments. Missing or ambiguous reviews, findings, upstream incompatibilities and changed source block publication. Inspect the Actions run and review PR before fixing issues on main. A changed candidate requires a new review. Published releases include a verified installable ZIP. WordPress installation remains manual. GitHub may disable schedules after 60 days without repository activity.
+
+The release job updates main and the version tag together. If uploading the ZIP fails afterwards, rerun failed jobs on the original scheduled run. It will verify the same commit and tag before resuming. Manual dispatch is a rehearsal only.
 
 Set the COWBOY_SRC environment variable to an extracted Cowboy MCP 1.7.12 directory and run `php tests/check.php` from this repository. The tests load Cowboy's diagnostics handler with simulated WordPress functions and transport. They do not contact external endpoints or replace live compatibility testing.
 

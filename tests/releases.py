@@ -19,7 +19,10 @@ for v in data["versions"]:
     if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", v) and number(pin) < number(v) <= number(latest):
         versions.add(v)
 versions = sorted(versions, key=number)
+if versions[0] != pin:
+    raise ValueError("Upstream version is older than the approved release")
 print("Latest:", latest, "Guard pin:", pin, "Test candidates:", versions)
 with open(os.environ["GITHUB_OUTPUT"], "a") as output:
     print("versions=" + json.dumps(versions), file=output)
     print("pin=" + pin, file=output)
+    print("target=" + latest, file=output)
